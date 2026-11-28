@@ -256,6 +256,17 @@ QString detectedLabel(double recStart, double recEnd, QString *sessionId = nullp
 	return best;
 }
 
+/* "Name by WDmon" only matters while Recording Renamer is on: otherwise it is
+ * shown unchecked and grayed out (its saved setting is kept for later). */
+void updateDockMonitorBox()
+{
+	if (!g_dockMonitor)
+		return;
+	QSignalBlocker block(g_dockMonitor);
+	g_dockMonitor->setEnabled(g_settings.enabled);
+	g_dockMonitor->setChecked(g_settings.enabled && g_settings.useMonitor);
+}
+
 void setEnabled(bool on)
 {
 	g_settings.enabled = on;
@@ -264,6 +275,7 @@ void setEnabled(bool on)
 		QSignalBlocker block(g_dockCheck);
 		g_dockCheck->setChecked(on);
 	}
+	updateDockMonitorBox();
 	obs_log(LOG_INFO, "Recording Renamer %s", on ? "enabled" : "disabled");
 }
 
@@ -1005,6 +1017,15 @@ void showSettingsDialog()
 	auto *useMonitor = new QCheckBox(QStringLiteral("Fill in the name detected by the Watch Dogs monitor"));
 	useMonitor->setChecked(g_settings.useMonitor);
 	useMonitor->setToolTip(monitorSessionsPath());
+	auto savedMonitor = std::make_shared<bool>(g_settings.useMonitor);
+	auto followRenamer = [=](bool on) {
+		QSignalBlocker block(useMonitor);
+		useMonitor->setEnabled(on);
+		useMonitor->setChecked(on && *savedMonitor);
+	};
+	QObject::connect(useMonitor, &QCheckBox::toggled, [=](bool v) { *savedMonitor = v; });
+	QObject::connect(enabled, &QCheckBox::toggled, &dlg, followRenamer);
+	followRenamer(g_settings.enabled);
 
 	auto *autoStart = new QCheckBox(QStringLiteral("Start recording when someone invades me (Watch Dogs monitor)"));
 	autoStart->setChecked(g_settings.autoStart);
@@ -1041,7 +1062,7 @@ void showSettingsDialog()
 	if (dlg.exec() == QDialog::Accepted) {
 		g_settings.useTimeout = useTimeout->isChecked();
 		g_settings.timeout = seconds->value();
-		setFlag(g_settings.useMonitor, g_dockMonitor, useMonitor->isChecked(), "Name by WDmon");
+		setFlag(g_settings.useMonitor, g_dockMonitor, *savedMonitor, "Name by WDmon");
 		setFlag(g_settings.autoStart, g_dockAutoStart, autoStart->isChecked(), "Auto start recording");
 		setFlag(g_settings.autoStop, g_dockAutoStop, autoStop->isChecked(), "Auto stop recording");
 		setEnabled(enabled->isChecked()); /* also saves */
@@ -1081,8 +1102,9 @@ void createDock()
 	g_dockMonitor = monBox;
 
 	auto *disconnect = new QPushButton(QStringLiteral("Disconnect session"), widget);
-	disconnect->setToolTip(QStringLiteral("Briefly cuts the PS4's network port on the switch, which drops the "
-					      "current Watch Dogs online session (needs wd_monitor.py with the switch set up)"));
+	disconnect->setToolTip(QStringLiteral("Briefly cuts the network port of the console that is in a session "
+					      "(PS4 or Xbox) on the switch, which drops the current Watch Dogs online "
+					      "session (needs wd_monitor.py with the switch set up)"));
 	QObject::connect(disconnect, &QPushButton::clicked, []() { requestDisconnect(); });
 	g_dockDisconnect = disconnect;
 
@@ -1091,18 +1113,20 @@ void createDock()
 	status->setVisible(false);
 	g_dockStatus = status;
 
+	updateDockMonitorBox();
+
 	auto *layout = new QVBoxLayout(widget);
 	layout->addWidget(check);
+	layout->addWidget(monBox);
 	layout->addWidget(startBox);
 	layout->addWidget(stopBox);
-	layout->addWidget(monBox);
 	layout->addSpacing(6);
 	layout->addWidget(disconnect);
 	layout->addWidget(status);
 	layout->addStretch(1);
 
-	if (!obs_frontend_add_dock_by_id(DOCK_ID, "Scripts", widget))
-		obs_log(LOG_WARNING, "Could not add the Scripts dock");
+	if (!obs_frontend_add_dock_by_id(DOCK_ID, "WD script", widget))
+		obs_log(LOG_WARNING, "Could not add the WD script dock");
 }
 
 /* ------------------------------------------------------------ OBS events */

@@ -13,7 +13,7 @@ After you stop a recording, a small window asks for a name and puts it in front 
 - Red undo arrow = remove the last word (press again for the next one).
 - Delete = move the clip to the Recycle Bin (asks first).
 - Enter = save, Esc / Skip / timeout = keep the original name. Typing pauses the countdown.
-- **Scripts** dock with a checkbox to turn it on or off.
+- **WD script** dock with a checkbox to turn it on or off.
 - **Tools → Recording Renamer Settings**: on/off, timeout (or no timeout), test on last recording.
 - Uses OBS's own Qt interface, so it follows the OBS theme.
 
