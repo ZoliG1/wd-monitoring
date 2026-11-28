@@ -221,8 +221,9 @@ double nowSeconds()
 	return double(QDateTime::currentMSecsSinceEpoch()) / 1000.0;
 }
 
-/* Label of the last session that overlapped the recording, or "" if none. */
-QString detectedLabel(double recStart, double recEnd)
+/* Label of the last session that overlapped the recording, or "" if none.
+ * sessionId (optional) gets that session's id (its start time as written). */
+QString detectedLabel(double recStart, double recEnd, QString *sessionId = nullptr)
 {
 	if (!g_settings.useMonitor)
 		return {};
@@ -248,6 +249,8 @@ QString detectedLabel(double recStart, double recEnd)
 		if (overlaps && start >= bestStart) {
 			bestStart = start;
 			best = parts[2].trimmed();
+			if (sessionId)
+				*sessionId = parts[0].trimmed();
 		}
 	}
 	return best;
@@ -365,6 +368,28 @@ int roleSuffixWords(const QStringList &words)
 	if (n >= 2 && isRoleWord(words[n - 1]))
 		return 1;
 	return 0;
+}
+
+/* Tells the Watch Dogs monitor which player name you saved for one of its
+ * sessions (first word of the name), so it can remember it for that player's
+ * IP (used for the Xbox, where names can't be read from the traffic).
+ * One line per save in %USERPROFILE%\wd_monitor\obs_names.txt. */
+void tellMonitorName(const QString &sessionId, const QString &savedName)
+{
+	const QStringList words = savedName.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	if (words.isEmpty())
+		return;
+	const QString player = words.first();
+	if (player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) == 0 || isRoleWord(player))
+		return;
+	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
+	QDir().mkpath(dir);
+	QFile f(dir + QStringLiteral("/obs_names.txt"));
+	if (!f.open(QIODevice::Append))
+		return;
+	f.write((sessionId + QLatin1Char('\t') + player + QLatin1Char('\n')).toUtf8());
+	obs_log(LOG_INFO, "Told the monitor: session %s = %s", sessionId.toUtf8().constData(),
+		player.toUtf8().constData());
 }
 
 /* Removes the last added word. With an ending ("john camper invader") that is
@@ -514,6 +539,7 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto autoSetting = std::make_shared<bool>(false); /* text is being filled in by the monitor */
 	auto userTouched = std::make_shared<bool>(false); /* user (or Stream Deck) changed the text */
 	auto autoText = std::make_shared<QString>();
+	auto autoId = std::make_shared<QString>(); /* monitor session the text came from */
 	if (recEnd <= 0)
 		recEnd = nowSeconds();
 	auto *timer = new QTimer(dlg);
@@ -579,6 +605,8 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 		if (name.isEmpty())
 			return;
 		rememberNames(name);
+		if (!autoId->isEmpty())
+			tellMonitorName(*autoId, name);
 		renameWithRetry(fi.absoluteFilePath(), uniqueTarget(fi, name), 0);
 	});
 
@@ -588,10 +616,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto applyDetected = [=]() {
 		if (*userTouched)
 			return;
-		const QString label = cleanName(detectedLabel(recStart, recEnd));
+		QString id;
+		const QString label = cleanName(detectedLabel(recStart, recEnd, &id));
 		if (label.isEmpty() || label == *autoText)
 			return;
 		*autoText = label;
+		*autoId = id;
 		*autoSetting = true;
 		edit->setText(label);
 		edit->setCursorPosition(int(label.size()));
