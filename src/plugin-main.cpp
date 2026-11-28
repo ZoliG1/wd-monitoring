@@ -344,16 +344,42 @@ void trashWithRetry(const QString &path, int attempt)
 	QTimer::singleShot(500, [path, attempt]() { trashWithRetry(path, attempt + 1); });
 }
 
-/* Removes the last word (and the space before it) from the name box. */
+/* Endings the Watch Dogs monitor puts after the player's name. Words added
+ * with Stream Deck buttons go between the name and this ending:
+ * "john invader" + camper + runner -> "john camper runner invader". */
+bool isRoleWord(const QString &w)
+{
+	const QString l = w.toLower();
+	return l == QStringLiteral("hack") || l == QStringLiteral("invader") || l == QStringLiteral("tailing");
+}
+
+/* How many words at the end of the name form the ending (0, 1 or 2).
+ * The first word (the player's name) is never counted as ending. */
+int roleSuffixWords(const QStringList &words)
+{
+	const int n = int(words.size());
+	if (n >= 3 && words[n - 2].compare(QStringLiteral("tailing"), Qt::CaseInsensitive) == 0 &&
+	    (words[n - 1].compare(QStringLiteral("invader"), Qt::CaseInsensitive) == 0 ||
+	     words[n - 1].compare(QStringLiteral("hack"), Qt::CaseInsensitive) == 0))
+		return 2;
+	if (n >= 2 && isRoleWord(words[n - 1]))
+		return 1;
+	return 0;
+}
+
+/* Removes the last added word. With an ending ("john camper invader") that is
+ * the word just before the ending; otherwise the last word. */
 void removeLastWord(QLineEdit *edit)
 {
-	QString text = edit->text();
-	while (!text.isEmpty() && text.back().isSpace())
-		text.chop(1);
-	const qsizetype cut = text.lastIndexOf(QLatin1Char(' '));
-	text = cut < 0 ? QString() : text.left(cut);
-	while (!text.isEmpty() && text.back().isSpace())
-		text.chop(1);
+	QStringList words = edit->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	if (!words.isEmpty()) {
+		const int suffix = roleSuffixWords(words);
+		if (suffix > 0 && words.size() > suffix + 1)
+			words.removeAt(words.size() - suffix - 1);
+		else
+			words.removeLast();
+	}
+	const QString text = words.join(QLatin1Char(' '));
 	edit->setText(text);
 	edit->setCursorPosition(int(text.size()));
 	edit->setFocus();
@@ -618,10 +644,15 @@ bool addWordToActiveDialog(const QString &rawWord)
 	if (word.isEmpty())
 		return true;
 
-	QString text = g_activeEdit->text();
-	while (!text.isEmpty() && text.back().isSpace())
-		text.chop(1);
-	text = text.isEmpty() ? word : text + QLatin1Char(' ') + word;
+	/* Insert before the ending (hack / invader / tailing ...) if there is one;
+	 * a button that adds an ending word itself still goes at the end. */
+	QStringList words = g_activeEdit->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	const QStringList add = word.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	const int suffix = isRoleWord(add.first()) ? 0 : roleSuffixWords(words);
+	const int at = int(words.size()) - suffix;
+	for (int i = 0; i < add.size(); ++i)
+		words.insert(at + i, add[i]);
+	const QString text = words.join(QLatin1Char(' '));
 
 	g_activeEdit->setText(text); /* also pauses the countdown */
 	g_activeEdit->setCursorPosition(int(text.size()));
