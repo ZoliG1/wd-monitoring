@@ -22,6 +22,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QAction>
 #include <QCompleter>
 #include <QDesktopServices>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringListModel>
 #include <QUrl>
@@ -71,6 +72,8 @@ struct Settings {
 	bool useTimeout = true;
 	int timeout = 20;
 	bool useMonitor = true; /* fill in the name detected by the Watch Dogs monitor */
+	/* words that end the player's name when it is passed to the monitor */
+	QString tagWords = QStringLiteral("hack, invader, tailing, camper, glitcher, permajam, evade, escape, permahack, noob, ragequit");
 	bool autoStart = false; /* start recording when someone invades you */
 	bool autoStop = false;  /* stop recording when that invasion ends */
 };
@@ -107,6 +110,7 @@ void loadSettings()
 	obs_data_set_default_bool(d, "use_timeout", true);
 	obs_data_set_default_int(d, "timeout", 20);
 	obs_data_set_default_bool(d, "use_monitor", true);
+	obs_data_set_default_string(d, "tag_words", "hack, invader, tailing, camper, glitcher, permajam, evade, escape, permahack, noob, ragequit");
 	obs_data_set_default_bool(d, "auto_start", false);
 	obs_data_set_default_bool(d, "auto_stop", false);
 	g_settings.enabled = obs_data_get_bool(d, "enabled");
@@ -114,6 +118,7 @@ void loadSettings()
 	g_settings.useTimeout = obs_data_get_bool(d, "use_timeout");
 	g_settings.timeout = (int)obs_data_get_int(d, "timeout");
 	g_settings.useMonitor = obs_data_get_bool(d, "use_monitor");
+	g_settings.tagWords = QString::fromUtf8(obs_data_get_string(d, "tag_words"));
 	g_settings.autoStart = obs_data_get_bool(d, "auto_start");
 	g_settings.autoStop = obs_data_get_bool(d, "auto_stop");
 	if (g_settings.timeout < 1)
@@ -134,6 +139,7 @@ void saveSettings()
 	obs_data_set_bool(d, "use_timeout", g_settings.useTimeout);
 	obs_data_set_int(d, "timeout", g_settings.timeout);
 	obs_data_set_bool(d, "use_monitor", g_settings.useMonitor);
+	obs_data_set_string(d, "tag_words", g_settings.tagWords.toUtf8().constData());
 	obs_data_set_bool(d, "auto_start", g_settings.autoStart);
 	obs_data_set_bool(d, "auto_stop", g_settings.autoStop);
 	obs_data_save_json_safe(d, settingsPath().c_str(), "tmp", "bak");
@@ -402,13 +408,34 @@ int roleSuffixWords(const QStringList &words)
  * sessions (first word of the name), so it can remember it for that player's
  * IP (used for the Xbox, where names can't be read from the traffic).
  * One line per save in %USERPROFILE%\wd_monitor\obs_names.txt. */
+QStringList g_addedWords; /* words added with Stream Deck buttons in the open rename window */
+
+/* The player's name = the words before the first word that is not part of a
+ * name: hack / invader / tailing, the words in settings ("camper", "noob" ...)
+ * and anything added with a Stream Deck button. Xbox names can have spaces:
+ * "Vengo en Paz950 camper invader" -> "Vengo en Paz950". */
+QString playerNameFrom(const QString &savedName)
+{
+	QSet<QString> tags;
+	for (const QString &t : g_settings.tagWords.split(QRegularExpression(QStringLiteral("[,;\\s]+")),
+							  Qt::SkipEmptyParts))
+		tags.insert(t.toLower());
+	for (const QString &t : g_addedWords)
+		for (const QString &w : t.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+			tags.insert(w.toLower());
+	QStringList name;
+	for (const QString &w : savedName.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+		if (isRoleWord(w) || tags.contains(w.toLower()))
+			break;
+		name << w;
+	}
+	return name.join(QLatin1Char(' '));
+}
+
 void tellMonitorName(const QString &sessionId, const QString &savedName)
 {
-	const QStringList words = savedName.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-	if (words.isEmpty())
-		return;
-	const QString player = words.first();
-	if (player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) == 0 || isRoleWord(player))
+	const QString player = playerNameFrom(savedName);
+	if (player.isEmpty() || player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) == 0)
 		return;
 	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
 	QDir().mkpath(dir);
@@ -487,6 +514,7 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto *title = new QLabel(QStringLiteral("Type a name (it goes in front of the file name):"));
 	auto *edit = new QLineEdit;
 	g_activeEdit = edit;
+	g_addedWords.clear();
 
 	/* Suggestions from names.txt for the word being typed. */
 	auto *completer = new QCompleter(new QStringListModel(loadNames(), dlg), dlg);
@@ -701,6 +729,7 @@ bool addWordToActiveDialog(const QString &rawWord)
 	const QString word = cleanName(rawWord);
 	if (word.isEmpty())
 		return true;
+	g_addedWords << word;
 
 	/* Insert before the ending (hack / invader / tailing ...) if there is one;
 	 * a button that adds an ending word itself still goes at the end. */
@@ -1067,6 +1096,11 @@ void showSettingsDialog()
 	form->addRow(useTimeout);
 	form->addRow(QStringLiteral("Timeout:"), seconds);
 	form->addRow(useMonitor);
+	auto *tagWords = new QLineEdit(g_settings.tagWords);
+	tagWords->setToolTip(QStringLiteral("When you save a name the Watch Dogs monitor filled in, everything before "
+					    "the first of these words is remembered as the player's name (Xbox). "
+					    "Words added with Stream Deck buttons count too."));
+	form->addRow(QStringLiteral("Not part of a name:"), tagWords);
 	form->addRow(autoStart);
 	form->addRow(autoStop);
 	form->addRow(test);
@@ -1090,6 +1124,7 @@ void showSettingsDialog()
 	if (dlg.exec() == QDialog::Accepted) {
 		g_settings.useTimeout = useTimeout->isChecked();
 		g_settings.timeout = seconds->value();
+		g_settings.tagWords = tagWords->text().trimmed();
 		setFlag(g_settings.useMonitor, g_dockMonitor, *savedMonitor, "Name by WDmon");
 		setFlag(g_settings.autoStart, g_dockAutoStart, autoStart->isChecked(), "Auto start recording");
 		setFlag(g_settings.autoStop, g_dockAutoStop, autoStop->isChecked(), "Auto stop recording");
