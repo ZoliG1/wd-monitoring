@@ -7,7 +7,7 @@
   "Category": "Recording Renamer",
   "CategoryIcon": "imgs/category",
   "Icon": "imgs/plugin",
-  "URL": "https://github.com/ZoliG1/obs-recording-renamer",
+  "URL": "https://github.com/ZoliG1/wd-monitoring",
   "UUID": "com.zolig1.recordingrenamer",
   "SDKVersion": 2,
   "CodePath": "bin/plugin.js",
