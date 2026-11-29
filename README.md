@@ -14,7 +14,7 @@ After you stop a recording, a small window asks for a name and puts it in front 
 - Delete = move the clip to the Recycle Bin (asks first).
 - Enter = save, Esc / Skip / timeout = keep the original name. Typing pauses the countdown.
 - **WD script** dock with a checkbox to turn it on or off.
-- **Tools → WD script setting**: on/off, timeout (or no timeout), test on last recording.
+- **Tools → WD script settings**: on/off, timeout (or no timeout), test on last recording.
 - Uses OBS's own Qt interface, so it follows the OBS theme.
 
 Built for Windows x64, OBS 31 or newer. Builds run on GitHub Actions on every push.
