@@ -1,4 +1,4 @@
-# Recording Renamer for OBS Studio
+# WD monitoring for OBS Studio (formerly Recording Renamer)
 
 After you stop a recording, a small window asks for a name and puts it in front of the file name:
 

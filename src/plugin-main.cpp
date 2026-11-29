@@ -1238,8 +1238,31 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 
 } // namespace
 
+/* The plugin used to be called obs-recording-renamer: bring its settings and
+ * remembered names over to the new config folder (wd-monitoring) once. */
+void migrateOldConfig()
+{
+	char *p = obs_module_config_path("");
+	if (!p)
+		return;
+	const QString newDir = QDir::cleanPath(QString::fromUtf8(p));
+	bfree(p);
+	const QString oldDir = QFileInfo(newDir).dir().filePath(QStringLiteral("obs-recording-renamer"));
+	if (!QFileInfo::exists(oldDir) || QFileInfo::exists(newDir + QStringLiteral("/settings.json")))
+		return;
+	QDir().mkpath(newDir);
+	for (const char *name : {"settings.json", "names.txt"}) {
+		const QString from = oldDir + QLatin1Char('/') + QLatin1String(name);
+		const QString to = newDir + QLatin1Char('/') + QLatin1String(name);
+		if (QFileInfo::exists(from) && !QFileInfo::exists(to))
+			QFile::copy(from, to);
+	}
+	obs_log(LOG_INFO, "Copied settings from the old obs-recording-renamer config folder");
+}
+
 bool obs_module_load(void)
 {
+	migrateOldConfig();
 	loadSettings();
 	ensureNamesFile();
 
