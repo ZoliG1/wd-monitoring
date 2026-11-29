@@ -999,7 +999,7 @@ void checkMonitorSessions()
 void showSettingsDialog()
 {
 	QDialog dlg(mainWindow());
-	dlg.setWindowTitle(QStringLiteral("Recording Renamer Settings"));
+	dlg.setWindowTitle(QStringLiteral("WD script setting"));
 
 	auto *enabled = new QCheckBox(QStringLiteral("Ask for a name when recording stops"));
 	enabled->setChecked(g_settings.enabled);
@@ -1167,7 +1167,7 @@ bool obs_module_load(void)
 	loadSettings();
 	ensureNamesFile();
 
-	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Recording Renamer Settings"));
+	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("WD script setting"));
 	QObject::connect(action, &QAction::triggered, []() { showSettingsDialog(); });
 
 	createDock();
