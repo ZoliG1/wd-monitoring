@@ -66,6 +66,7 @@ namespace {
 const char *DOCK_ID = "recording-renamer-scripts-dock";
 
 struct Settings {
+	bool master = true;  /* "Enable WD script": off = whole plugin off */
 	bool enabled = true;
 	bool useTimeout = true;
 	int timeout = 20;
@@ -81,6 +82,7 @@ QPointer<QCheckBox> g_dockAutoStop;
 QPointer<QCheckBox> g_dockMonitor;
 QPointer<QPushButton> g_dockDisconnect;
 QPointer<QLabel> g_dockStatus;
+QPointer<QWidget> g_dockInner; /* everything in the dock, grayed out when WD script is off */
 QPointer<QLineEdit> g_activeEdit; /* name box of the rename window that is open now */
 obs_websocket_vendor g_vendor = nullptr;
 double g_recordingStart = 0; /* Unix seconds, 0 = unknown */
@@ -101,12 +103,14 @@ void loadSettings()
 	if (!d)
 		return;
 	obs_data_set_default_bool(d, "enabled", true);
+	obs_data_set_default_bool(d, "master_enabled", true);
 	obs_data_set_default_bool(d, "use_timeout", true);
 	obs_data_set_default_int(d, "timeout", 20);
 	obs_data_set_default_bool(d, "use_monitor", true);
 	obs_data_set_default_bool(d, "auto_start", false);
 	obs_data_set_default_bool(d, "auto_stop", false);
 	g_settings.enabled = obs_data_get_bool(d, "enabled");
+	g_settings.master = obs_data_get_bool(d, "master_enabled");
 	g_settings.useTimeout = obs_data_get_bool(d, "use_timeout");
 	g_settings.timeout = (int)obs_data_get_int(d, "timeout");
 	g_settings.useMonitor = obs_data_get_bool(d, "use_monitor");
@@ -126,6 +130,7 @@ void saveSettings()
 	}
 	obs_data_t *d = obs_data_create();
 	obs_data_set_bool(d, "enabled", g_settings.enabled);
+	obs_data_set_bool(d, "master_enabled", g_settings.master);
 	obs_data_set_bool(d, "use_timeout", g_settings.useTimeout);
 	obs_data_set_int(d, "timeout", g_settings.timeout);
 	obs_data_set_bool(d, "use_monitor", g_settings.useMonitor);
@@ -265,6 +270,17 @@ void updateDockMonitorBox()
 	QSignalBlocker block(g_dockMonitor);
 	g_dockMonitor->setEnabled(g_settings.enabled);
 	g_dockMonitor->setChecked(g_settings.enabled && g_settings.useMonitor);
+}
+
+/* "Enable WD script": off turns the whole plugin off and grays out the dock;
+ * every other setting is kept and comes back when it is turned on again. */
+void setMaster(bool on)
+{
+	g_settings.master = on;
+	saveSettings();
+	if (g_dockInner)
+		g_dockInner->setEnabled(on);
+	obs_log(LOG_INFO, "WD script %s", on ? "enabled" : "disabled");
 }
 
 void setEnabled(bool on)
@@ -886,6 +902,8 @@ void setDockStatus(const QString &text, bool error = false)
 
 bool requestDisconnect()
 {
+	if (!g_settings.master)
+		return false;
 	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
 	QDir().mkpath(dir);
 	QFile f(dir + QStringLiteral("/command.txt"));
@@ -944,7 +962,7 @@ void onDisconnectRequest(obs_data_t *, obs_data_t *response, void *)
 void checkMonitorSessions()
 {
 	checkDisconnectResult();
-	if (!g_settings.autoStart && !g_settings.autoStop) {
+	if (!g_settings.master || (!g_settings.autoStart && !g_settings.autoStop)) {
 		g_watcherPrimed = false; /* re-read the file fresh when turned on again */
 		return;
 	}
@@ -1035,7 +1053,16 @@ void showSettingsDialog()
 	auto *test = new QPushButton(QStringLiteral("Test dialog on last recording"));
 	QObject::connect(test, &QPushButton::clicked, &dlg, []() { showDialogForLastRecording(false); });
 
-	auto *form = new QFormLayout;
+	auto *master = new QCheckBox(QStringLiteral("Enable WD script"));
+	master->setChecked(g_settings.master);
+	master->setToolTip(QStringLiteral("Off: the whole plugin is off and the WD script dock is grayed out. "
+					  "Your other settings are kept."));
+	auto *inner = new QWidget;
+	inner->setEnabled(g_settings.master);
+	QObject::connect(master, &QCheckBox::toggled, inner, &QWidget::setEnabled);
+
+	auto *form = new QFormLayout(inner);
+	form->setContentsMargins(0, 0, 0, 0);
 	form->addRow(enabled);
 	form->addRow(useTimeout);
 	form->addRow(QStringLiteral("Timeout:"), seconds);
@@ -1056,7 +1083,8 @@ void showSettingsDialog()
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 
 	auto *layout = new QVBoxLayout(&dlg);
-	layout->addLayout(form);
+	layout->addWidget(master);
+	layout->addWidget(inner);
 	layout->addWidget(buttons);
 
 	if (dlg.exec() == QDialog::Accepted) {
@@ -1066,6 +1094,10 @@ void showSettingsDialog()
 		setFlag(g_settings.autoStart, g_dockAutoStart, autoStart->isChecked(), "Auto start recording");
 		setFlag(g_settings.autoStop, g_dockAutoStop, autoStop->isChecked(), "Auto stop recording");
 		setEnabled(enabled->isChecked()); /* also saves */
+		setMaster(master->isChecked());
+		if (g_dockInner)
+			g_dockInner->setToolTip(g_settings.master ? QString()
+						: QStringLiteral("WD script is turned off in Tools - WD script settings"));
 	}
 }
 
@@ -1115,7 +1147,9 @@ void createDock()
 
 	updateDockMonitorBox();
 
-	auto *layout = new QVBoxLayout(widget);
+	auto *inner = new QWidget(widget);
+	auto *layout = new QVBoxLayout(inner);
+	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(check);
 	layout->addWidget(monBox);
 	layout->addWidget(startBox);
@@ -1123,7 +1157,14 @@ void createDock()
 	layout->addSpacing(6);
 	layout->addWidget(disconnect);
 	layout->addWidget(status);
-	layout->addStretch(1);
+	inner->setEnabled(g_settings.master);
+	inner->setToolTip(g_settings.master ? QString()
+					    : QStringLiteral("WD script is turned off in Tools - WD script settings"));
+	g_dockInner = inner;
+
+	auto *outer = new QVBoxLayout(widget);
+	outer->addWidget(inner);
+	outer->addStretch(1);
 
 	if (!obs_frontend_add_dock_by_id(DOCK_ID, "WD script", widget))
 		obs_log(LOG_WARNING, "Could not add the WD script dock");
@@ -1141,7 +1182,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		g_autoStarted = false;
 		g_recordingFor.clear();
 	}
-	if (event != OBS_FRONTEND_EVENT_RECORDING_STOPPED || !g_settings.enabled)
+	if (event != OBS_FRONTEND_EVENT_RECORDING_STOPPED || !g_settings.master || !g_settings.enabled)
 		return;
 	const double recStart = g_recordingStart;
 	const double recEnd = nowSeconds();
