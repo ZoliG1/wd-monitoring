@@ -34,6 +34,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -432,19 +433,27 @@ QString playerNameFrom(const QString &savedName)
 	return name.join(QLatin1Char(' '));
 }
 
-void tellMonitorName(const QString &sessionId, const QString &savedName)
+/* Line format: session id <TAB> player name [<TAB> player info].
+ * The session id is empty when the monitor detected nothing for this
+ * recording; the monitor then keeps the info under the player's name only. */
+void tellMonitorName(const QString &sessionId, const QString &savedName, QString info)
 {
 	const QString player = playerNameFrom(savedName);
-	if (player.isEmpty() || player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) == 0)
+	info = info.simplified(); /* no tabs or line breaks */
+	const bool hasName = !player.isEmpty() && player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) != 0;
+	if (info.isEmpty() && (sessionId.isEmpty() || !hasName))
 		return;
 	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
 	QDir().mkpath(dir);
 	QFile f(dir + QStringLiteral("/obs_names.txt"));
 	if (!f.open(QIODevice::Append))
 		return;
-	f.write((sessionId + QLatin1Char('\t') + player + QLatin1Char('\n')).toUtf8());
-	obs_log(LOG_INFO, "Told the monitor: session %s = %s", sessionId.toUtf8().constData(),
-		player.toUtf8().constData());
+	QString line = sessionId + QLatin1Char('\t') + player;
+	if (!info.isEmpty())
+		line += QLatin1Char('\t') + info;
+	f.write((line + QLatin1Char('\n')).toUtf8());
+	obs_log(LOG_INFO, "Told the monitor: session %s = %s%s%s", sessionId.toUtf8().constData(),
+		player.toUtf8().constData(), info.isEmpty() ? "" : ", info: ", info.toUtf8().constData());
 }
 
 /* Removes the last added word. With an ending ("john camper invader") that is
@@ -554,6 +563,17 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto *detected = new QLabel;
 	detected->setVisible(false);
 
+	/* Notes about the player, kept by the Watch Dogs monitor and shown when
+	 * you meet them again. */
+	auto *line = new QFrame;
+	line->setFrameShape(QFrame::NoFrame);
+	line->setFixedHeight(2);
+	line->setStyleSheet(QStringLiteral("background: rgba(255, 255, 255, 0.18);"));
+	auto *infoTitle = new QLabel(QStringLiteral("Player info:"));
+	auto *info = new QLineEdit;
+	info->setToolTip(QStringLiteral("Saved by wd_monitor with the player's name and IP, and shown when you "
+					"hack them or they invade you again"));
+
 	auto *buttons = new QDialogButtonBox;
 	QPushButton *save = buttons->addButton(QStringLiteral("Save"), QDialogButtonBox::AcceptRole);
 	buttons->addButton(QStringLiteral("Skip"), QDialogButtonBox::RejectRole);
@@ -586,9 +606,18 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	layout->addWidget(edit);
 	layout->addWidget(detected);
 	layout->addWidget(preview);
+	layout->addSpacing(4);
+	layout->addWidget(line);
+	layout->addSpacing(4);
+	layout->addWidget(infoTitle);
+	layout->addWidget(info);
 	layout->addWidget(status);
 	layout->addSpacing(8);
 	layout->addLayout(bottom);
+
+	/* Tab: name -> player info -> Save -> Skip -> Delete */
+	QWidget::setTabOrder(edit, info);
+	QWidget::setTabOrder(info, save);
 
 	const bool useTimeout = allowTimeout && g_settings.useTimeout && g_settings.timeout > 0;
 	auto remaining = std::make_shared<int>(g_settings.timeout);
@@ -641,6 +670,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 		updatePreview();
 		updateStatus();
 	});
+	QObject::connect(info, &QLineEdit::textChanged, dlg, [=](const QString &text) {
+		if (!text.isEmpty() && timer->isActive()) {
+			timer->stop();
+			updateStatus();
+		}
+	});
 	QObject::connect(undo, &QPushButton::clicked, dlg, [=]() { removeLastWord(edit); });
 	QObject::connect(del, &QPushButton::clicked, dlg, [=]() {
 		timer->stop();
@@ -658,11 +693,14 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	QObject::connect(buttons, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
 	QObject::connect(dlg, &QDialog::accepted, [=]() {
 		const QString name = cleanName(edit->text());
-		if (name.isEmpty())
+		if (name.isEmpty()) {
+			/* file keeps its name, but the player info is still kept */
+			if (!info->text().trimmed().isEmpty())
+				tellMonitorName(*autoId, *autoText, info->text());
 			return;
+		}
 		rememberNames(name);
-		if (!autoId->isEmpty())
-			tellMonitorName(*autoId, name);
+		tellMonitorName(*autoId, name, info->text());
 		renameWithRetry(fi.absoluteFilePath(), uniqueTarget(fi, name), 0);
 	});
 
