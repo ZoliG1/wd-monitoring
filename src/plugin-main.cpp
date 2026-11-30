@@ -436,12 +436,12 @@ QString playerNameFrom(const QString &savedName)
 /* Line format: session id <TAB> player name [<TAB> player info].
  * The session id is empty when the monitor detected nothing for this
  * recording; the monitor then keeps the info under the player's name only. */
-void tellMonitorName(const QString &sessionId, const QString &savedName, QString info)
+void tellMonitorName(const QString &sessionId, const QString &savedName, QString info, bool cheater)
 {
 	const QString player = playerNameFrom(savedName);
 	info = info.simplified(); /* no tabs or line breaks */
 	const bool hasName = !player.isEmpty() && player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) != 0;
-	if (info.isEmpty() && (sessionId.isEmpty() || !hasName))
+	if (info.isEmpty() && !cheater && (sessionId.isEmpty() || !hasName))
 		return;
 	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
 	QDir().mkpath(dir);
@@ -449,11 +449,14 @@ void tellMonitorName(const QString &sessionId, const QString &savedName, QString
 	if (!f.open(QIODevice::Append))
 		return;
 	QString line = sessionId + QLatin1Char('\t') + player;
-	if (!info.isEmpty())
+	if (!info.isEmpty() || cheater)
 		line += QLatin1Char('\t') + info;
+	if (cheater)
+		line += QStringLiteral("\tcheater");
 	f.write((line + QLatin1Char('\n')).toUtf8());
-	obs_log(LOG_INFO, "Told the monitor: session %s = %s%s%s", sessionId.toUtf8().constData(),
-		player.toUtf8().constData(), info.isEmpty() ? "" : ", info: ", info.toUtf8().constData());
+	obs_log(LOG_INFO, "Told the monitor: session %s = %s%s%s%s", sessionId.toUtf8().constData(),
+		player.toUtf8().constData(), cheater ? " (cheater)" : "", info.isEmpty() ? "" : ", info: ",
+		info.toUtf8().constData());
 }
 
 /* Removes the last added word. With an ending ("john camper invader") that is
@@ -573,6 +576,9 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto *info = new QLineEdit;
 	info->setToolTip(QStringLiteral("Saved by wd_monitor with the player's name and IP, and shown when you "
 					"hack them or they invade you again"));
+	auto *cheater = new QCheckBox(QStringLiteral("Cheater"));
+	cheater->setToolTip(QStringLiteral("wd_monitor marks this player as a cheater and plays cheater_alert.mp3 "
+					   "when you meet them again"));
 
 	auto *buttons = new QDialogButtonBox;
 	QPushButton *save = buttons->addButton(QStringLiteral("Save"), QDialogButtonBox::AcceptRole);
@@ -611,13 +617,15 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	layout->addSpacing(4);
 	layout->addWidget(infoTitle);
 	layout->addWidget(info);
+	layout->addWidget(cheater);
 	layout->addWidget(status);
 	layout->addSpacing(8);
 	layout->addLayout(bottom);
 
-	/* Tab: name -> player info -> Save -> Skip -> Delete */
+	/* Tab: name -> player info -> Cheater -> Save -> Skip -> Delete */
 	QWidget::setTabOrder(edit, info);
-	QWidget::setTabOrder(info, save);
+	QWidget::setTabOrder(info, cheater);
+	QWidget::setTabOrder(cheater, save);
 
 	const bool useTimeout = allowTimeout && g_settings.useTimeout && g_settings.timeout > 0;
 	auto remaining = std::make_shared<int>(g_settings.timeout);
@@ -676,6 +684,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 			updateStatus();
 		}
 	});
+	QObject::connect(cheater, &QCheckBox::toggled, dlg, [=]() {
+		if (timer->isActive()) {
+			timer->stop();
+			updateStatus();
+		}
+	});
 	QObject::connect(undo, &QPushButton::clicked, dlg, [=]() { removeLastWord(edit); });
 	QObject::connect(del, &QPushButton::clicked, dlg, [=]() {
 		timer->stop();
@@ -695,12 +709,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 		const QString name = cleanName(edit->text());
 		if (name.isEmpty()) {
 			/* file keeps its name, but the player info is still kept */
-			if (!info->text().trimmed().isEmpty())
-				tellMonitorName(*autoId, *autoText, info->text());
+			if (!info->text().trimmed().isEmpty() || cheater->isChecked())
+				tellMonitorName(*autoId, *autoText, info->text(), cheater->isChecked());
 			return;
 		}
 		rememberNames(name);
-		tellMonitorName(*autoId, name, info->text());
+		tellMonitorName(*autoId, name, info->text(), cheater->isChecked());
 		renameWithRetry(fi.absoluteFilePath(), uniqueTarget(fi, name), 0);
 	});
 
