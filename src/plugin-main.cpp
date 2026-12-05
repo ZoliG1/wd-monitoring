@@ -565,6 +565,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto *status = new QLabel;
 	auto *detected = new QLabel;
 	detected->setVisible(false);
+	{ /* a bit smaller and light grey: a hint, not the main text */
+		QFont f = detected->font();
+		f.setPointSizeF(f.pointSizeF() > 0 ? f.pointSizeF() * 0.88 : 8.0);
+		detected->setFont(f);
+		detected->setStyleSheet(QStringLiteral("color: #a9adb3;"));
+	}
 
 	/* Notes about the player, kept by the Watch Dogs monitor and shown when
 	 * you meet them again. */
