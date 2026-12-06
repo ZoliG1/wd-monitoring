@@ -68,7 +68,7 @@ namespace {
 const char *DOCK_ID = "recording-renamer-scripts-dock";
 
 struct Settings {
-	bool master = true;  /* "Enable WD script": off = whole plugin off */
+	bool master = true;  /* "Enable WD monitoring": off = whole plugin off */
 	bool enabled = true;
 	bool useTimeout = true;
 	int timeout = 20;
@@ -86,7 +86,7 @@ QPointer<QCheckBox> g_dockAutoStop;
 QPointer<QCheckBox> g_dockMonitor;
 QPointer<QPushButton> g_dockDisconnect;
 QPointer<QLabel> g_dockStatus;
-QPointer<QWidget> g_dockInner; /* everything in the dock, grayed out when WD script is off */
+QPointer<QWidget> g_dockInner; /* everything in the dock, grayed out when WD monitoring is off */
 QPointer<QLineEdit> g_activeEdit; /* name box of the rename window that is open now */
 obs_websocket_vendor g_vendor = nullptr;
 double g_recordingStart = 0; /* Unix seconds, 0 = unknown */
@@ -279,7 +279,7 @@ void updateDockMonitorBox()
 	g_dockMonitor->setChecked(g_settings.enabled && g_settings.useMonitor);
 }
 
-/* "Enable WD script": off turns the whole plugin off and grays out the dock;
+/* "Enable WD monitoring": off turns the whole plugin off and grays out the dock;
  * every other setting is kept and comes back when it is turned on again. */
 void setMaster(bool on)
 {
@@ -287,7 +287,7 @@ void setMaster(bool on)
 	saveSettings();
 	if (g_dockInner)
 		g_dockInner->setEnabled(on);
-	obs_log(LOG_INFO, "WD script %s", on ? "enabled" : "disabled");
+	obs_log(LOG_INFO, "WD monitoring %s", on ? "enabled" : "disabled");
 }
 
 void setEnabled(bool on)
@@ -1104,7 +1104,7 @@ void checkMonitorSessions()
 void showSettingsDialog()
 {
 	QDialog dlg(mainWindow());
-	dlg.setWindowTitle(QStringLiteral("WD script settings"));
+	dlg.setWindowTitle(QStringLiteral("WD monitoring"));
 
 	auto *enabled = new QCheckBox(QStringLiteral("Ask for a name when recording stops"));
 	enabled->setChecked(g_settings.enabled);
@@ -1140,9 +1140,9 @@ void showSettingsDialog()
 	auto *test = new QPushButton(QStringLiteral("Test dialog on last recording"));
 	QObject::connect(test, &QPushButton::clicked, &dlg, []() { showDialogForLastRecording(false); });
 
-	auto *master = new QCheckBox(QStringLiteral("Enable WD script"));
+	auto *master = new QCheckBox(QStringLiteral("Enable WD monitoring"));
 	master->setChecked(g_settings.master);
-	master->setToolTip(QStringLiteral("Off: the whole plugin is off and the WD script dock is grayed out. "
+	master->setToolTip(QStringLiteral("Off: the whole plugin is off and the WD monitoring dock is grayed out. "
 					  "Your other settings are kept."));
 	auto *inner = new QWidget;
 	inner->setEnabled(g_settings.master);
@@ -1190,7 +1190,7 @@ void showSettingsDialog()
 		setMaster(master->isChecked());
 		if (g_dockInner)
 			g_dockInner->setToolTip(g_settings.master ? QString()
-						: QStringLiteral("WD script is turned off in Tools - WD script settings"));
+						: QStringLiteral("WD monitoring is turned off in Tools - WD monitoring"));
 	}
 }
 
@@ -1252,15 +1252,15 @@ void createDock()
 	layout->addWidget(status);
 	inner->setEnabled(g_settings.master);
 	inner->setToolTip(g_settings.master ? QString()
-					    : QStringLiteral("WD script is turned off in Tools - WD script settings"));
+					    : QStringLiteral("WD monitoring is turned off in Tools - WD monitoring"));
 	g_dockInner = inner;
 
 	auto *outer = new QVBoxLayout(widget);
 	outer->addWidget(inner);
 	outer->addStretch(1);
 
-	if (!obs_frontend_add_dock_by_id(DOCK_ID, "WD script", widget))
-		obs_log(LOG_WARNING, "Could not add the WD script dock");
+	if (!obs_frontend_add_dock_by_id(DOCK_ID, "WD monitoring", widget))
+		obs_log(LOG_WARNING, "Could not add the WD monitoring dock");
 }
 
 /* ------------------------------------------------------------ OBS events */
@@ -1324,7 +1324,7 @@ bool obs_module_load(void)
 	loadSettings();
 	ensureNamesFile();
 
-	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("WD script settings"));
+	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("WD monitoring"));
 	QObject::connect(action, &QAction::triggered, []() { showSettingsDialog(); });
 
 	createDock();
