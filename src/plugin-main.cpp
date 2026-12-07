@@ -76,12 +76,14 @@ struct Settings {
 	/* words that end the player's name when it is passed to the monitor */
 	QString tagWords = QStringLiteral("hack, invader, tailing, camper, glitcher, permajam, evade, escape, permahack, noob, ragequit");
 	bool autoStart = false; /* start recording when someone invades you */
+	bool autoSearch = false; /* start recording when someone finds you in search (deleted if they skip) */
 	bool autoStop = false;  /* stop recording when that invasion ends */
 };
 
 Settings g_settings;
 QPointer<QCheckBox> g_dockCheck;
 QPointer<QCheckBox> g_dockAutoStart;
+QPointer<QCheckBox> g_dockAutoSearch;
 QPointer<QCheckBox> g_dockAutoStop;
 QPointer<QCheckBox> g_dockMonitor;
 QPointer<QPushButton> g_dockDisconnect;
@@ -121,6 +123,7 @@ void loadSettings()
 	g_settings.useMonitor = obs_data_get_bool(d, "use_monitor");
 	g_settings.tagWords = QString::fromUtf8(obs_data_get_string(d, "tag_words"));
 	g_settings.autoStart = obs_data_get_bool(d, "auto_start");
+	g_settings.autoSearch = obs_data_get_bool(d, "auto_search");
 	g_settings.autoStop = obs_data_get_bool(d, "auto_stop");
 	if (g_settings.timeout < 1)
 		g_settings.timeout = 20;
@@ -142,6 +145,7 @@ void saveSettings()
 	obs_data_set_bool(d, "use_monitor", g_settings.useMonitor);
 	obs_data_set_string(d, "tag_words", g_settings.tagWords.toUtf8().constData());
 	obs_data_set_bool(d, "auto_start", g_settings.autoStart);
+	obs_data_set_bool(d, "auto_search", g_settings.autoSearch);
 	obs_data_set_bool(d, "auto_stop", g_settings.autoStop);
 	obs_data_save_json_safe(d, settingsPath().c_str(), "tmp", "bak");
 	obs_data_release(d);
@@ -1046,10 +1050,66 @@ void onDisconnectRequest(obs_data_t *, obs_data_t *response, void *)
 	obs_data_set_bool(response, "ok", ok);
 }
 
+/* ------------------------------------------------------------ auto record (in search)
+ * wd_monitor.py writes %USERPROFILE%\wd_monitor\wd_searches.txt, one line per
+ * change: "id<TAB>search|skipped|joined<TAB>label". "Auto rec start (in search)"
+ * starts recording at "search"; at "skipped" the recording stops and the clip
+ * goes to the Recycle Bin (no rename window); at "joined" it simply goes on and
+ * the invasion handling above (Auto rec stop) takes over. */
+
+QHash<QString, QString> g_searchStates; /* id -> last state seen */
+bool g_searchPrimed = false;
+QString g_searchRec;            /* search this recording was started for, "" = none */
+bool g_deleteAfterStop = false; /* the recording being stopped is a skip: delete it */
+
+void checkSearches()
+{
+	QFile f(QDir::homePath() + QStringLiteral("/wd_monitor/wd_searches.txt"));
+	QList<QPair<QString, QString>> changes;
+	if (f.open(QIODevice::ReadOnly)) {
+		for (const QString &line : QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'))) {
+			const QStringList parts = line.trimmed().split(QLatin1Char('\t'));
+			if (parts.size() < 2)
+				continue;
+			if (g_searchStates.value(parts[0]) != parts[1]) {
+				g_searchStates.insert(parts[0], parts[1]);
+				changes << qMakePair(parts[0], parts[1]);
+			}
+		}
+	}
+	if (!g_searchPrimed) { /* only react to what happens from now on */
+		g_searchPrimed = true;
+		return;
+	}
+	for (const auto &c : changes) {
+		const QString &id = c.first, &state = c.second;
+		if (state == QStringLiteral("search")) {
+			if (!g_settings.master || !g_settings.autoSearch || obs_frontend_recording_active() ||
+			    !g_searchRec.isEmpty())
+				continue;
+			obs_log(LOG_INFO, "Someone has you in search (%s) - starting recording", id.toUtf8().constData());
+			g_searchRec = id;
+			g_autoStarted = true;
+			obs_frontend_recording_start();
+		} else if (id == g_searchRec && state == QStringLiteral("joined")) {
+			obs_log(LOG_INFO, "They came in - recording goes on");
+			g_searchRec.clear();
+		} else if (id == g_searchRec && state == QStringLiteral("skipped")) {
+			g_searchRec.clear();
+			if (obs_frontend_recording_active() && g_autoStarted) {
+				obs_log(LOG_INFO, "They skipped you - stopping and deleting the recording");
+				g_deleteAfterStop = true;
+				obs_frontend_recording_stop();
+			}
+		}
+	}
+}
+
 void checkMonitorSessions()
 {
 	checkDisconnectResult();
-	if (!g_settings.master || (!g_settings.autoStart && !g_settings.autoStop)) {
+	checkSearches();
+	if (!g_settings.master || (!g_settings.autoStart && !g_settings.autoStop && !g_settings.autoSearch)) {
 		g_watcherPrimed = false; /* re-read the file fresh when turned on again */
 		return;
 	}
@@ -1132,6 +1192,9 @@ void showSettingsDialog()
 	QObject::connect(enabled, &QCheckBox::toggled, &dlg, followRenamer);
 	followRenamer(g_settings.enabled);
 
+	auto *autoSearch = new QCheckBox(QStringLiteral("Start recording when someone finds me in search "
+							"(deleted if they skip me)"));
+	autoSearch->setChecked(g_settings.autoSearch);
 	auto *autoStart = new QCheckBox(QStringLiteral("Start recording when someone invades me (Watch Dogs monitor)"));
 	autoStart->setChecked(g_settings.autoStart);
 	auto *autoStop = new QCheckBox(QStringLiteral("Stop recording when the invasion ends"));
@@ -1159,6 +1222,7 @@ void showSettingsDialog()
 					    "the first of these words is remembered as the player's name (Xbox). "
 					    "Words added with Stream Deck buttons count too."));
 	form->addRow(QStringLiteral("Not part of a name:"), tagWords);
+	form->addRow(autoSearch);
 	form->addRow(autoStart);
 	form->addRow(autoStop);
 	form->addRow(test);
@@ -1184,6 +1248,7 @@ void showSettingsDialog()
 		g_settings.timeout = seconds->value();
 		g_settings.tagWords = tagWords->text().trimmed();
 		setFlag(g_settings.useMonitor, g_dockMonitor, *savedMonitor, "Name by WDmon");
+		setFlag(g_settings.autoSearch, g_dockAutoSearch, autoSearch->isChecked(), "Auto start recording (in search)");
 		setFlag(g_settings.autoStart, g_dockAutoStart, autoStart->isChecked(), "Auto start recording");
 		setFlag(g_settings.autoStop, g_dockAutoStop, autoStop->isChecked(), "Auto stop recording");
 		setEnabled(enabled->isChecked()); /* also saves */
@@ -1204,6 +1269,16 @@ void createDock()
 	check->setToolTip(QStringLiteral("Ask for a name when a recording stops"));
 	QObject::connect(check, &QCheckBox::toggled, [](bool on) { setEnabled(on); });
 	g_dockCheck = check;
+
+	auto *searchBox = new QCheckBox(QStringLiteral("Auto rec start (in search)"), widget);
+	searchBox->setChecked(g_settings.autoSearch);
+	searchBox->setToolTip(QStringLiteral("Start recording as soon as a player finds you in their search. If they "
+					     "skip you, the recording stops and goes to the Recycle Bin; if they come "
+					     "in, it goes on (needs wd_monitor.py)"));
+	QObject::connect(searchBox, &QCheckBox::toggled, [](bool on) {
+		setFlag(g_settings.autoSearch, g_dockAutoSearch, on, "Auto start recording (in search)");
+	});
+	g_dockAutoSearch = searchBox;
 
 	auto *startBox = new QCheckBox(QStringLiteral("Auto rec start (invaded)"), widget);
 	startBox->setChecked(g_settings.autoStart);
@@ -1245,6 +1320,7 @@ void createDock()
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(check);
 	layout->addWidget(monBox);
+	layout->addWidget(searchBox);
 	layout->addWidget(startBox);
 	layout->addWidget(stopBox);
 	layout->addSpacing(6);
@@ -1274,6 +1350,19 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	if (event == OBS_FRONTEND_EVENT_RECORDING_STOPPED) {
 		g_autoStarted = false;
 		g_recordingFor.clear();
+		g_searchRec.clear();
+		if (g_deleteAfterStop) { /* a player found you and skipped: no clip, no rename window */
+			g_deleteAfterStop = false;
+			g_recordingStart = 0;
+			char *last = obs_frontend_get_last_recording();
+			const QString path = QString::fromUtf8(last ? last : "");
+			bfree(last);
+			if (!path.isEmpty()) {
+				obs_log(LOG_INFO, "Deleting the skipped recording '%s'", path.toUtf8().constData());
+				QTimer::singleShot(500, [path]() { trashWithRetry(path, 0); });
+			}
+			return;
+		}
 	}
 	if (event != OBS_FRONTEND_EVENT_RECORDING_STOPPED || !g_settings.master || !g_settings.enabled)
 		return;
