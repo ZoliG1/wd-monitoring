@@ -1067,13 +1067,23 @@ void checkSearches()
 	QFile f(QDir::homePath() + QStringLiteral("/wd_monitor/wd_searches.txt"));
 	QList<QPair<QString, QString>> changes;
 	if (f.open(QIODevice::ReadOnly)) {
+		/* the file has a "search" line and later a "skipped" / "joined" line for the
+		 * same id: only the LATEST state of each id counts */
+		QStringList order;
+		QHash<QString, QString> latest;
 		for (const QString &line : QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'))) {
 			const QStringList parts = line.trimmed().split(QLatin1Char('\t'));
 			if (parts.size() < 2)
 				continue;
-			if (g_searchStates.value(parts[0]) != parts[1]) {
-				g_searchStates.insert(parts[0], parts[1]);
-				changes << qMakePair(parts[0], parts[1]);
+			if (!latest.contains(parts[0]))
+				order << parts[0];
+			latest.insert(parts[0], parts[1]);
+		}
+		for (const QString &id : order) {
+			const QString state = latest.value(id);
+			if (g_searchStates.value(id) != state) {
+				g_searchStates.insert(id, state);
+				changes << qMakePair(id, state);
 			}
 		}
 	}
