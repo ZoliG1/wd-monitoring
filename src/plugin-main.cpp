@@ -437,15 +437,16 @@ QString playerNameFrom(const QString &savedName)
 	return name.join(QLatin1Char(' '));
 }
 
-/* Line format: session id <TAB> player name [<TAB> player info].
+/* Line format: session id <TAB> player name [<TAB> player info [<TAB> marks]].
+ * marks = comma-separated list of: cheater, watchout, skilled.
  * The session id is empty when the monitor detected nothing for this
  * recording; the monitor then keeps the info under the player's name only. */
-void tellMonitorName(const QString &sessionId, const QString &savedName, QString info, bool cheater)
+void tellMonitorName(const QString &sessionId, const QString &savedName, QString info, const QStringList &marks)
 {
 	const QString player = playerNameFrom(savedName);
 	info = info.simplified(); /* no tabs or line breaks */
 	const bool hasName = !player.isEmpty() && player.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) != 0;
-	if (info.isEmpty() && !cheater && (sessionId.isEmpty() || !hasName))
+	if (info.isEmpty() && marks.isEmpty() && (sessionId.isEmpty() || !hasName))
 		return;
 	const QString dir = QDir::homePath() + QStringLiteral("/wd_monitor");
 	QDir().mkpath(dir);
@@ -453,13 +454,15 @@ void tellMonitorName(const QString &sessionId, const QString &savedName, QString
 	if (!f.open(QIODevice::Append))
 		return;
 	QString line = sessionId + QLatin1Char('\t') + player;
-	if (!info.isEmpty() || cheater)
+	if (!info.isEmpty() || !marks.isEmpty())
 		line += QLatin1Char('\t') + info;
-	if (cheater)
-		line += QStringLiteral("\tcheater");
+	if (!marks.isEmpty())
+		line += QLatin1Char('\t') + marks.join(QLatin1Char(','));
 	f.write((line + QLatin1Char('\n')).toUtf8());
 	obs_log(LOG_INFO, "Told the monitor: session %s = %s%s%s%s", sessionId.toUtf8().constData(),
-		player.toUtf8().constData(), cheater ? " (cheater)" : "", info.isEmpty() ? "" : ", info: ",
+		player.toUtf8().constData(),
+		marks.isEmpty() ? "" : (QStringLiteral(" (") + marks.join(QStringLiteral(", ")) + QLatin1Char(')')).toUtf8().constData(),
+		info.isEmpty() ? "" : ", info: ",
 		info.toUtf8().constData());
 }
 
@@ -589,6 +592,26 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	auto *cheater = new QCheckBox(QStringLiteral("Cheater"));
 	cheater->setToolTip(QStringLiteral("wd_monitor marks this player as a cheater and plays cheater_alert.mp3 "
 					   "when you meet them again"));
+	auto *watchOut = new QCheckBox(QStringLiteral("Watch out"));
+	watchOut->setToolTip(QStringLiteral("wd_monitor shows a yellow WATCH OUT label next to this player's name (no sound)"));
+	auto *skilled = new QCheckBox(QStringLiteral("Skilled"));
+	skilled->setToolTip(QStringLiteral("wd_monitor shows a green SKILLED label next to this player's name (no sound)"));
+	auto *marksRow = new QHBoxLayout;
+	marksRow->setSpacing(18);
+	marksRow->addWidget(cheater);
+	marksRow->addWidget(watchOut);
+	marksRow->addWidget(skilled);
+	marksRow->addStretch(1);
+	auto marksList = [=]() {
+		QStringList m;
+		if (cheater->isChecked())
+			m << QStringLiteral("cheater");
+		if (watchOut->isChecked())
+			m << QStringLiteral("watchout");
+		if (skilled->isChecked())
+			m << QStringLiteral("skilled");
+		return m;
+	};
 
 	auto *buttons = new QDialogButtonBox;
 	QPushButton *save = buttons->addButton(QStringLiteral("Save"), QDialogButtonBox::AcceptRole);
@@ -627,15 +650,17 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 	layout->addSpacing(4);
 	layout->addWidget(infoTitle);
 	layout->addWidget(info);
-	layout->addWidget(cheater);
+	layout->addLayout(marksRow);
 	layout->addWidget(status);
 	layout->addSpacing(8);
 	layout->addLayout(bottom);
 
-	/* Tab: name -> player info -> Cheater -> Save -> Skip -> Delete */
+	/* Tab: name -> player info -> Cheater -> Watch out -> Skilled -> Save -> Skip -> Delete */
 	QWidget::setTabOrder(edit, info);
 	QWidget::setTabOrder(info, cheater);
-	QWidget::setTabOrder(cheater, save);
+	QWidget::setTabOrder(cheater, watchOut);
+	QWidget::setTabOrder(watchOut, skilled);
+	QWidget::setTabOrder(skilled, save);
 
 	const bool useTimeout = allowTimeout && g_settings.useTimeout && g_settings.timeout > 0;
 	auto remaining = std::make_shared<int>(g_settings.timeout);
@@ -694,12 +719,14 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 			updateStatus();
 		}
 	});
-	QObject::connect(cheater, &QCheckBox::toggled, dlg, [=]() {
-		if (timer->isActive()) {
-			timer->stop();
-			updateStatus();
-		}
-	});
+	for (QCheckBox *box : {cheater, watchOut, skilled}) {
+		QObject::connect(box, &QCheckBox::toggled, dlg, [=]() {
+			if (timer->isActive()) {
+				timer->stop();
+				updateStatus();
+			}
+		});
+	}
 	QObject::connect(undo, &QPushButton::clicked, dlg, [=]() { removeLastWord(edit); });
 	QObject::connect(del, &QPushButton::clicked, dlg, [=]() {
 		timer->stop();
@@ -719,12 +746,12 @@ void showRenameDialog(const QString &path, bool allowTimeout = true, double recS
 		const QString name = cleanName(edit->text());
 		if (name.isEmpty()) {
 			/* file keeps its name, but the player info is still kept */
-			if (!info->text().trimmed().isEmpty() || cheater->isChecked())
-				tellMonitorName(*autoId, *autoText, info->text(), cheater->isChecked());
+			if (!info->text().trimmed().isEmpty() || !marksList().isEmpty())
+				tellMonitorName(*autoId, *autoText, info->text(), marksList());
 			return;
 		}
 		rememberNames(name);
-		tellMonitorName(*autoId, name, info->text(), cheater->isChecked());
+		tellMonitorName(*autoId, name, info->text(), marksList());
 		renameWithRetry(fi.absoluteFilePath(), uniqueTarget(fi, name), 0);
 	});
 
